@@ -128,6 +128,15 @@ function drawCurve() {
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
 
+  // Read the palette from CSS rather than hard-coding it, so the graph follows the
+  // theme instead of quietly assuming a light background.
+  const css = getComputedStyle(document.documentElement);
+  const colour = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+  const inkColour = colour('--ink', '#eceade');
+  const lineColour = colour('--line', '#29322c');
+  const mutedColour = colour('--muted', '#8f9891');
+  const accentColour = colour('--acid', '#d7ff45');
+
   const strength = readStrength();
   const ceiling = strength.headroom * (1 + strength.specular);
   const toneMap = createInverseToneMap({
@@ -148,12 +157,14 @@ function drawCurve() {
   ctx.textBaseline = 'middle';
   for (let stop = 0; stop <= maxStops + 0.001; stop += 1) {
     const y = pad.t + plotH - (stop / maxStops) * plotH;
-    ctx.strokeStyle = stop === 0 ? '#c9c6bb' : '#e4e1d6';
+    ctx.strokeStyle = lineColour;
+    ctx.globalAlpha = stop === 0 ? 1 : 0.55;
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(W - pad.r, y);
     ctx.stroke();
-    ctx.fillStyle = '#8a8779';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = mutedColour;
     ctx.textAlign = 'right';
     ctx.fillText(`${stop === 0 ? '1' : 2 ** stop}×`, pad.l - 8, y);
   }
@@ -165,7 +176,7 @@ function drawCurve() {
     ctx.fillRect(pad.l + px, H - pad.b + 6, 1, 6);
   }
 
-  ctx.strokeStyle = '#1d3b2f';
+  ctx.strokeStyle = inkColour;
   ctx.lineWidth = 2;
   ctx.beginPath();
   for (let px = 0; px < plotW; px += 1) {
@@ -178,7 +189,7 @@ function drawCurve() {
 
   // Mark where the lift begins, which is the slider most people reach for first.
   ctx.lineWidth = 1;
-  ctx.strokeStyle = '#c6f24a';
+  ctx.strokeStyle = accentColour;
   ctx.setLineDash([3, 3]);
   const shoulderLevel = strength.shoulder * Math.min(1, Math.max(0.35, lastAnchor));
   const shoulderX = pad.l + Math.round(linearToSrgbApprox(shoulderLevel) * (plotW - 1));
@@ -187,7 +198,7 @@ function drawCurve() {
   ctx.lineTo(shoulderX, pad.t + plotH);
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.fillStyle = '#6f6c60';
+  ctx.fillStyle = mutedColour;
   ctx.textAlign = 'left';
   ctx.fillText('lift starts', Math.min(shoulderX + 5, W - pad.r - 54), pad.t + 8);
 }
