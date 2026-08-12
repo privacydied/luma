@@ -28,8 +28,12 @@ async function encodeSdrSource(bytes, data, report) {
   report(10, 'Decoding image');
   const source = await decodeSdrImage(bytes, data.mimeType);
 
-  report(34, 'Synthesising highlight headroom');
-  const encoded = encodeSdrGainMap(source, { maxBoost: data.options.maxBoost });
+  // Highlight analysis is the slow part on a large photo, so its internal progress is
+  // mapped onto the 30-65% band rather than leaving the bar parked.
+  const encoded = encodeSdrGainMap(source, {
+    maxBoost: data.options.maxBoost,
+    onProgress: (fraction, label) => report(Math.round(30 + fraction * 35), label),
+  });
 
   return { encoded, width: source.width, height: source.height };
 }
@@ -65,6 +69,7 @@ self.onmessage = async ({ data }) => {
       width,
       height,
       synthesised: isSdr,
+      stats: encoded.stats ?? null,
       inspection,
       metadata: encoded.metadata,
     }, [output.buffer]);

@@ -36,6 +36,43 @@ function getSource(file) {
   return null;
 }
 
+function setProgress(value, label) {
+  const clamped = Math.max(0, Math.min(100, Math.round(value)));
+  $('#progress-bar').style.width = `${clamped}%`;
+  $('#progress-value').textContent = `${clamped}%`;
+  if (label) $('#progress-label').textContent = label;
+}
+
+/**
+ * Read a File while reporting how much has arrived.
+ *
+ * Blob.arrayBuffer() resolves in one step and cannot report progress, which leaves the
+ * bar parked at zero for seconds on a large image. Streaming gives real byte counts,
+ * and the assembled buffer is still transferable to the worker.
+ */
+async function readFileWithProgress(file, onProgress) {
+  if (typeof file.stream !== 'function') return file.arrayBuffer();
+
+  const reader = file.stream().getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress(received, file.size);
+  }
+
+  const buffer = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return buffer.buffer;
+}
+
 function showError(message) {
   errorMessage.textContent = message;
   errorMessage.hidden = false;
@@ -93,18 +130,20 @@ async function convert() {
   errorMessage.hidden = true;
   workspace.hidden = true;
   progressPanel.hidden = false;
-  $('#progress-bar').style.width = '4%';
-  $('#progress-value').textContent = '4%';
-  $('#progress-label').textContent = 'Reading source';
+  setProgress(0, 'Reading file');
 
   try {
-    const buffer = await selectedFile.arrayBuffer();
+    // Reading owns the first fifth of the bar; the worker's own 0-100 maps onto the rest.
+    const buffer = await readFileWithProgress(selectedFile, (received, size) => {
+      const fraction = size ? received / size : 0;
+      setProgress(fraction * 20, `Reading file · ${formatBytes(received)} of ${formatBytes(size)}`);
+    });
+    setProgress(20, 'Starting converter');
+
     worker = new Worker('./converter-worker.js', { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.type === 'progress') {
-        $('#progress-bar').style.width = `${data.value}%`;
-        $('#progress-value').textContent = `${data.value}%`;
-        $('#progress-label').textContent = data.label;
+        setProgress(20 + data.value * 0.8, data.label);
       } else if (data.type === 'done') {
         const blob = new Blob([data.buffer], { type: 'image/jpeg' });
         resultUrl = URL.createObjectURL(blob);
@@ -113,7 +152,19 @@ async function convert() {
         $('#result-preview').src = resultUrl;
         $('#result-meta').textContent =
           `${data.width} × ${data.height} · ${formatBytes(blob.size)} · +${headroom.toFixed(2)} EV headroom · ISO + XMP`;
-        $('#result-caveat').hidden = !data.synthesised;
+        const caveat = $('#result-caveat');
+        caveat.hidden = !data.synthesised;
+        if (data.synthesised && data.stats) {
+          // Separating the two counts matters: one number is recovered detail, the
+          // other is invention, and the user should be able to tell them apart.
+          const { partialCount, fullCount } = data.stats;
+          const pixels = data.width * data.height;
+          const share = (n) => `${((n / pixels) * 100).toFixed(1)}%`;
+          caveat.textContent = fullCount || partialCount
+            ? `Reconstructed ${share(partialCount)} of pixels from surviving colour channels. `
+              + `${share(fullCount)} were fully blown and had their highlights invented.`
+            : 'Nothing in this image was clipped, so its highlights come from the tone curve alone.';
+        }
         $('#download-button').href = resultUrl;
         $('#download-button').download = `${baseName}-ultra-hdr.jpg`;
         progressPanel.hidden = true;

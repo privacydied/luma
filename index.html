@@ -48,18 +48,19 @@
           </div>
 
           <p id="synthetic-note" class="synthetic-note" hidden>
-            <strong>Heads up:</strong> an ordinary image has no real highlight data left — its bright
-            areas were already clipped. Luma will <em>invent</em> plausible headroom so the picture
-            gains punch on an HDR screen. It cannot recover detail from a blown-out sky.
+            <strong>Heads up:</strong> where only one or two colour channels clipped, Luma
+            <em>reconstructs</em> the lost one from the surviving channels — that part is real.
+            Where all three blew out, nothing survived, so the highlights there are
+            <em>invented</em> to look plausible. You will be told the split after converting.
           </p>
 
           <div class="settings-row">
             <label data-source="sdr">
               <span>HDR headroom</span>
               <select id="hdr-strength">
-                <option value="balanced">Balanced · +2 EV</option>
-                <option value="subtle">Subtle · +1 EV</option>
-                <option value="bold">Bold · +2.6 EV</option>
+                <option value="balanced">Balanced · +2 EV base</option>
+                <option value="subtle">Subtle · +1 EV base</option>
+                <option value="bold">Bold · +2.6 EV base</option>
               </select>
             </label>
             <label data-source="hdr">

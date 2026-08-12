@@ -1,21 +1,37 @@
 /**
- * SDR source support: synthesise an Ultra HDR gain map from an ordinary 8-bit image.
+ * SDR source support: build an Ultra HDR gain map from an ordinary 8-bit image.
  *
- * This is inverse tone mapping, NOT HDR recovery. A PNG/JPEG/WebP holds one
- * display-referred rendition whose highlights were already clipped when the file was
- * written; the detail above diffuse white is gone and no amount of processing brings
- * it back. What happens here is that bright regions are given headroom so they can be
- * displayed above SDR white on an HDR screen. A blown-out sky becomes a brighter flat
- * region, not a sky with clouds in it.
+ * An 8-bit photo has suffered two separate losses, and conflating them produces bad
+ * results, so this runs them as a cascade — detect, reconstruct, then invert:
  *
- * The output is a fully spec-conformant Ultra HDR file. Its gain map is plausible,
- * not measured. Callers should say so in the UI.
+ *   1. Clipping detection (highlight-recovery.js) sorts pixels into intact, partially
+ *      clipped and fully clipped.
+ *
+ *   2. Highlight reconstruction recovers *truncated* data. Where one or two channels
+ *      hit the ceiling, the survivors plus the local scene colour constrain what the
+ *      lost channel was, so this is real recovery from evidence. It also fixes the
+ *      colour cast a uniform multiplier would preserve — a sun that clipped to pink
+ *      goes white-hot instead of staying pink. Where all three channels died there is
+ *      no evidence, so those pixels are invented to look plausible: small blown regions
+ *      read as lamps and get a large domed boost, large ones read as sky and get a
+ *      modest flat lift.
+ *
+ *   3. Inverse tone mapping (inverse-tonemap.js) recovers *compressed* data — the
+ *      shoulder the camera applied to fit the scene into 0-1. This is a different
+ *      problem from clipping and applies to every pixel, so it runs last, over the
+ *      reconstructed values.
+ *
+ * Only step 2's fully-clipped branch is invention; the rest is recovery under stated
+ * assumptions. The output is a spec-conformant Ultra HDR file, and callers should still
+ * tell the user which share of the picture fell into the invented case.
  */
 import { sRGBToLinear } from './hdrify-core.js';
+import { analyseClipping, buildChromaGuide, distanceToDetail, measureRegions } from './highlight-recovery.js';
+import { createInverseToneMap } from './inverse-tonemap.js';
 
 /**
- * Ultra HDR / Adobe gain map constants. These match hdrify's own encoder defaults so
- * the gain map we hand-build decodes identically to one hdrify produced itself.
+ * Ultra HDR / Adobe gain map constants, matching hdrify's own encoder defaults so the
+ * gain map we hand-build decodes identically to one hdrify produced itself.
  */
 const OFFSET_SDR = [1 / 64, 1 / 64, 1 / 64];
 const OFFSET_HDR = [1 / 64, 1 / 64, 1 / 64];
@@ -27,23 +43,25 @@ const LUMA_G = 0.7152;
 const LUMA_B = 0.0722;
 
 /**
- * Linear luminance at which the highlight lift begins. Below this a pixel keeps its
- * original brightness, so midtones, skin tones and shadows are left alone — lifting
- * those would just wash the picture out rather than make it look like HDR.
- * 0.55 linear is around 199/255 in sRGB.
+ * How much brighter than the base headroom a small blown region may go. A lamp at
+ * night reads far brighter than an overcast sky covering half the frame, and region
+ * size is the cue that separates them.
  */
-const KNEE = 0.55;
+const SPECULAR_GAIN = 1.5;
 
 /**
- * Exponent of the lift ramp. Above 1 the onset is gradual, which keeps the knee from
- * showing up as a visible contour across smooth gradients such as skies.
+ * Region radius, as a fraction of the shorter image side, at which a blown region is
+ * judged half-way between "light source" and "large bright surface".
  */
-const RAMP = 1.6;
+const SPECULAR_SCALE = 0.015;
+
+/** Shape of the falloff from a blown region's rim to its core. Above 1 domes the core. */
+const FALLOFF = 1.5;
 
 /**
- * sRGB decode is per-channel and pure, and an 8-bit source only has 256 possible
- * channel values, so a lookup table gives exact results and avoids tens of millions
- * of transcendental calls on a large photo.
+ * sRGB decode is per-channel and pure, and an 8-bit source has only 256 possible
+ * channel values, so a lookup table is exact and avoids tens of millions of
+ * transcendental calls on a large photo.
  */
 const SRGB_TO_LINEAR = new Float32Array(256);
 for (let i = 0; i < 256; i += 1) SRGB_TO_LINEAR[i] = sRGBToLinear(i / 255);
@@ -59,8 +77,8 @@ export const SDR_MIME_TYPES = {
 };
 
 /**
- * Headroom presets. The value is the maximum HDR/SDR ratio applied to the brightest
- * pixels, so 2 is +1 EV of headroom, 4 is +2 EV, 6 is about +2.6 EV.
+ * Headroom presets. The value is the boost applied to ordinary highlights; blown light
+ * sources may exceed it by up to SPECULAR_GAIN.
  */
 export const HDR_STRENGTHS = { subtle: 2, balanced: 4, bold: 6 };
 
@@ -105,94 +123,148 @@ export async function decodeSdrImage(bytes, mimeType) {
 }
 
 /**
- * Highlight lift curve: identity below the knee, ramping to maxBoost at peak white.
- *
- * @param {number} luminance - Linear luminance in [0, 1].
- * @param {number} maxBoost - HDR/SDR ratio applied at luminance 1.
- * @returns {number} Multiplier to apply to every channel of this pixel.
- */
-function boostForLuminance(luminance, maxBoost) {
-  if (luminance <= KNEE) return 1;
-  const t = (luminance - KNEE) / (1 - KNEE);
-  return 1 + (maxBoost - 1) * t ** RAMP;
-}
-
-/**
  * Build an Ultra HDR encoding result from an SDR image.
  *
  * The base rendition is the source image copied through byte for byte. hdrify's own
  * encodeGainMap derives its base by tone mapping the HDR input, which is right for a
- * scene-linear source but would put an SDR source through a pointless round trip and
- * degrade it. Because the gain map only ever stores the ratio HDR/SDR, keeping the
- * base untouched is both simpler and lossless for viewers that ignore the gain map.
- *
- * The same multiplier is applied to R, G and B so hue and saturation are preserved and
- * highlights brighten without drifting in colour.
+ * scene-linear source but would put an SDR source through a pointless lossy round trip.
+ * Because a gain map only ever stores the ratio HDR/SDR, keeping the base untouched is
+ * both simpler and lossless for viewers that ignore the gain map.
  *
  * @param {{width: number, height: number, rgba: Uint8ClampedArray}} source
- * @param {{maxBoost?: number}} [options]
- * @returns {{sdr: Uint8ClampedArray, gainMap: Uint8ClampedArray, width: number, height: number, metadata: object}}
+ * @param {{maxBoost?: number, onProgress?: (fraction: number, label: string) => void}} [options]
  */
 export function encodeSdrGainMap(source, options = {}) {
   const { width, height, rgba } = source;
   const total = width * height;
   const maxBoost = Math.max(options.maxBoost ?? HDR_STRENGTHS.balanced, 1);
+  const report = options.onProgress ?? (() => {});
+  const ceiling = maxBoost * (1 + SPECULAR_GAIN);
+  // Stage 3 of the cascade. Built once: its coefficients depend only on the headroom.
+  const toneMap = createInverseToneMap(maxBoost);
 
-  // Pass 1: measure the largest gain the curve actually produces on this picture, so
-  // the gain map's log range covers the range in use rather than a nominal ceiling.
-  // An image with no bright pixels legitimately ends up with almost no headroom.
-  let maxGain = 1;
-  for (let i = 0; i < total; i += 1) {
-    const idx = i * 4;
-    const r = SRGB_TO_LINEAR[rgba[idx]];
-    const g = SRGB_TO_LINEAR[rgba[idx + 1]];
-    const b = SRGB_TO_LINEAR[rgba[idx + 2]];
-    const boost = boostForLuminance(LUMA_R * r + LUMA_G * g + LUMA_B * b, maxBoost);
-    if (boost <= 1) continue;
-    // (x·boost + offset) / (x + offset) rises with x, so the peak channel bounds the pixel.
-    const peak = Math.max(r, g, b);
-    const gain = (peak * boost + OFFSET_HDR[0]) / (peak + OFFSET_SDR[0]);
-    if (gain > maxGain) maxGain = gain;
+  report(0, 'Analysing clipped highlights');
+  const { clipMask, fullMask, partialCount, fullCount } = analyseClipping(rgba, width, height);
+
+  // Each structure is only worth its memory if the corresponding case actually occurs;
+  // a well-exposed photo skips both and costs nothing beyond the classification pass.
+  const guide = partialCount > 0 ? buildChromaGuide(rgba, clipMask, width, height, SRGB_TO_LINEAR) : null;
+
+  let dist = null;
+  let labels = null;
+  let radii = null;
+  if (fullCount > 0) {
+    report(0.25, 'Shaping blown regions');
+    dist = distanceToDetail(fullMask, width, height);
+    ({ labels, radii } = measureRegions(fullMask, dist, width, height));
   }
 
-  // Matches hdrify: a degenerate log range would make the normalisation divide by zero.
+  const specularRadius = Math.max(2, SPECULAR_SCALE * Math.min(width, height));
+  const guideColour = new Float32Array(3);
+  const hdr = new Float32Array(3);
+  const lin = new Float32Array(3);
+
+  /** Estimate the linear HDR colour of one pixel, writing three channels into `hdr`. */
+  const estimate = (i, x, y) => {
+    const idx = i * 4;
+    lin[0] = SRGB_TO_LINEAR[rgba[idx]];
+    lin[1] = SRGB_TO_LINEAR[rgba[idx + 1]];
+    lin[2] = SRGB_TO_LINEAR[rgba[idx + 2]];
+    const bits = clipMask[i];
+
+    if (bits === 7) {
+      // Fully clipped: invent. Boost by region size, domed from rim to core so a light
+      // source falls off like one instead of reading as a flat plate.
+      const label = labels ? labels[i] : 0;
+      const radius = label ? radii[label] : 0;
+      const specularity = specularRadius / (specularRadius + radius);
+      const peak = maxBoost * (1 + SPECULAR_GAIN * specularity);
+      const t = radius > 0 ? Math.min(1, dist[i] / radius) : 0;
+      const boost = maxBoost + (peak - maxBoost) * t ** FALLOFF;
+      hdr[0] = lin[0] * boost;
+      hdr[1] = lin[1] * boost;
+      hdr[2] = lin[2] * boost;
+      return;
+    }
+
+    if (bits !== 0 && guide && guide(x, y, guideColour)) {
+      // Partially clipped: reconstruct. Surviving channels say how bright this pixel is
+      // relative to the local scene colour; that ratio rebuilds the lost channels.
+      let scale = 0;
+      let counted = 0;
+      for (let c = 0; c < 3; c += 1) {
+        if (bits & (1 << c)) continue;
+        if (guideColour[c] > 1e-4) {
+          scale += lin[c] / guideColour[c];
+          counted += 1;
+        }
+      }
+      if (counted > 0) {
+        scale /= counted;
+        for (let c = 0; c < 3; c += 1) {
+          // A clipped channel was at least its recorded value, never less.
+          hdr[c] = (bits & (1 << c)) ? Math.min(ceiling, Math.max(lin[c], guideColour[c] * scale)) : lin[c];
+        }
+        // Reconstruction happens in the display domain, so the inverse tone map still
+        // applies on top — a reconstructed highlight was shoulder-compressed too.
+        const boost = toneMap(LUMA_R * hdr[0] + LUMA_G * hdr[1] + LUMA_B * hdr[2]);
+        hdr[0] = Math.min(ceiling, hdr[0] * boost);
+        hdr[1] = Math.min(ceiling, hdr[1] * boost);
+        hdr[2] = Math.min(ceiling, hdr[2] * boost);
+        return;
+      }
+    }
+
+    // Intact pixel: nothing was truncated, so only the shoulder needs undoing.
+    const boost = toneMap(LUMA_R * lin[0] + LUMA_G * lin[1] + LUMA_B * lin[2]);
+    hdr[0] = lin[0] * boost;
+    hdr[1] = lin[1] * boost;
+    hdr[2] = lin[2] * boost;
+  };
+
+  // Pass 1: measure the largest gain this picture actually produces, so the gain map's
+  // log range covers the range in use instead of a nominal ceiling. An image with no
+  // bright pixels legitimately ends up with almost no headroom.
+  report(0.45, 'Measuring headroom');
+  let maxGain = 1;
+  for (let y = 0, i = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1, i += 1) {
+      estimate(i, x, y);
+      for (let c = 0; c < 3; c += 1) {
+        const gain = (hdr[c] + OFFSET_HDR[c]) / (lin[c] + OFFSET_SDR[c]);
+        if (gain > maxGain) maxGain = gain;
+      }
+    }
+  }
+
+  // Matches hdrify: a degenerate log range would divide by zero in the normalisation.
   const maxContentBoost = Math.max(maxGain, 1.0001);
   const minLog2 = 0; // minContentBoost of 1: the gain map never darkens a pixel.
   const maxLog2 = Math.log2(maxContentBoost);
   const invLogRange = 1 / (maxLog2 - minLog2);
 
+  report(0.7, 'Writing gain map');
   const sdr = new Uint8ClampedArray(total * 4);
   const gainMap = new Uint8ClampedArray(total * 4);
 
-  for (let i = 0; i < total; i += 1) {
-    const idx = i * 4;
-    const r8 = rgba[idx];
-    const g8 = rgba[idx + 1];
-    const b8 = rgba[idx + 2];
+  for (let y = 0, i = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1, i += 1) {
+      const idx = i * 4;
 
-    // Base rendition: the user's own pixels, so a legacy viewer sees the original.
-    sdr[idx] = r8;
-    sdr[idx + 1] = g8;
-    sdr[idx + 2] = b8;
-    sdr[idx + 3] = 255;
+      // Base rendition: the user's own pixels, so a legacy viewer sees the original.
+      sdr[idx] = rgba[idx];
+      sdr[idx + 1] = rgba[idx + 1];
+      sdr[idx + 2] = rgba[idx + 2];
+      sdr[idx + 3] = 255;
 
-    const r = SRGB_TO_LINEAR[r8];
-    const g = SRGB_TO_LINEAR[g8];
-    const b = SRGB_TO_LINEAR[b8];
-    const boost = boostForLuminance(LUMA_R * r + LUMA_G * g + LUMA_B * b, maxBoost);
-
-    const gainR = (r * boost + OFFSET_HDR[0]) / (r + OFFSET_SDR[0]);
-    const gainG = (g * boost + OFFSET_HDR[1]) / (g + OFFSET_SDR[1]);
-    const gainB = (b * boost + OFFSET_HDR[2]) / (b + OFFSET_SDR[2]);
-
-    const logR = Math.max(0, Math.min(1, (Math.log2(gainR) - minLog2) * invLogRange));
-    const logG = Math.max(0, Math.min(1, (Math.log2(gainG) - minLog2) * invLogRange));
-    const logB = Math.max(0, Math.min(1, (Math.log2(gainB) - minLog2) * invLogRange));
-
-    gainMap[idx] = Math.round(255 * logR ** GAMMA[0]);
-    gainMap[idx + 1] = Math.round(255 * logG ** GAMMA[1]);
-    gainMap[idx + 2] = Math.round(255 * logB ** GAMMA[2]);
-    gainMap[idx + 3] = 255;
+      estimate(i, x, y);
+      for (let c = 0; c < 3; c += 1) {
+        const gain = (hdr[c] + OFFSET_HDR[c]) / (lin[c] + OFFSET_SDR[c]);
+        const normalised = Math.max(0, Math.min(1, (Math.log2(gain) - minLog2) * invLogRange));
+        gainMap[idx + c] = Math.round(255 * normalised ** GAMMA[c]);
+      }
+      gainMap[idx + 3] = 255;
+    }
   }
 
   return {
@@ -200,6 +272,7 @@ export function encodeSdrGainMap(source, options = {}) {
     gainMap,
     width,
     height,
+    stats: { partialCount, fullCount, maxContentBoost },
     metadata: {
       gamma: GAMMA,
       offsetSdr: OFFSET_SDR,

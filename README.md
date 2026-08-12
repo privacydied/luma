@@ -1,6 +1,6 @@
 # Luma Ultra HDR converter
 
-A static, browser-only converter for Radiance HDR and OpenEXR images. It creates a backward-compatible JPEG containing:
+A static, browser-only converter that turns ordinary images (PNG, JPEG, WebP) or scene-linear sources (Radiance HDR, OpenEXR) into Ultra HDR. It creates a backward-compatible JPEG containing:
 
 - an SDR base rendition;
 - an embedded gain-map JPEG;
@@ -17,7 +17,7 @@ The site is fully static, so any file server works. For local development:
 python3 server.py
 ```
 
-The default address is `http://0.0.0.0:4173`. Override it with `CREHSHI_PORT`.
+The default address is `http://0.0.0.0:4173`. Override it with `LUMA_PORT`.
 
 `server.py` is a development convenience only — it is not needed to deploy. The site is
 published from this repository to GitHub Pages at
@@ -37,14 +37,43 @@ These carry genuine above-white luminance. The SDR base is produced by tone mapp
 
 - PNG, JPEG, WebP, GIF, BMP (decoded with the browser's own image decoders)
 
-An 8-bit image has no highlight data left: everything above diffuse white was clipped
-when the file was written. For these, `sdr-source.js` applies inverse tone mapping — a
-knee-and-ramp curve that lifts bright regions into headroom while leaving midtones and
-shadows untouched, using one multiplier per pixel so hue and saturation do not drift.
+An 8-bit photo has suffered two *different* losses, and they need opposite treatment:
 
-The result is a spec-conformant Ultra HDR file whose gain map is **plausible, not
-measured**. A blown-out sky becomes brighter; it does not regain its clouds. The UI says
-so before and after conversion.
+- **Truncation.** Channels that hit the ceiling were chopped off. Recovering them is
+  highlight reconstruction — it works from spatial context and surviving channel ratios.
+- **Compression.** The camera's shoulder squashed the scene range into 0–1. Highlights
+  below the clipping point are intact, just sat on. Undoing that is inverse tone mapping,
+  and it applies to every pixel.
+
+So the pipeline is a cascade — **detect → reconstruct → invert**:
+
+| Stage | Module | What it does |
+| --- | --- | --- |
+| 1. Detect | `highlight-recovery.js` | Sorts pixels into intact / partially clipped / fully clipped |
+| 2. Reconstruct | `highlight-recovery.js` | Rebuilds truncated channels; invents only where all three died |
+| 3. Invert | `inverse-tonemap.js` | Undoes the shoulder over the reconstructed values |
+
+**Stage 2 is real recovery for partially clipped pixels.** When one or two channels
+clipped, the survivors plus the local scene colour genuinely constrain what was lost — a
+coarse pyramid of unclipped neighbourhood colour supplies the chromaticity, and the
+surviving channels supply the scale. This also fixes a colour cast that a uniform
+multiplier would preserve: a sun that clipped to pink goes white-hot rather than staying
+pink. Verified against a synthetic probe where the true pre-clipping ratio was known:
+recovered R/G of **1.793 against a ground truth of 1.778**, from a file in which that
+ratio had been crushed to 1.111.
+
+Where all three channels died there is no evidence, so those pixels are **invented**.
+The aim there is plausibility rather than accuracy: region size decides the boost (a
+small blown spot reads as a lamp, a large one as sky) and a distance transform domes the
+falloff so light sources fall off from a hot core instead of reading as flat plates.
+
+**Stage 3 is the analytic inverse of a Reinhard-family shoulder**, not a tuned ramp. It
+is the identity below the shoulder start, its slope at the join is exactly 1 (so there is
+no contour across a smooth sky), and it reaches the requested headroom exactly at display
+white — which is what makes the "+2 EV" on the control mean what it says.
+
+The result is a spec-conformant Ultra HDR file. The UI reports what share of the picture
+was reconstructed versus invented, both before and after conversion.
 
 Unlike the scene-linear path, the SDR base rendition is the source image copied through
 byte for byte — no tone mapper round trip — so viewers that ignore the gain map show

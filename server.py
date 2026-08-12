@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 
 ROOT = Path(__file__).resolve().parent
-PORT = int(os.environ.get('CREHSHI_PORT', '4173'))
+PORT = int(os.environ.get('LUMA_PORT', '4173'))
 
 
 class Handler(SimpleHTTPRequestHandler):
