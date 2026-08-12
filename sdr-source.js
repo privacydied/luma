@@ -62,6 +62,31 @@ const highlightLevel = (r, g, b) => (r > g ? (r > b ? r : b) : (g > b ? g : b));
  */
 const SPECULAR_GAIN = 0.7;
 
+/** Clamp a slider value into a sane range so a hand-set parameter cannot break encoding. */
+const clamp = (value, low, high, fallback) =>
+  (Number.isFinite(value) ? Math.min(high, Math.max(low, value)) : fallback);
+
+/** Bounds for every user-adjustable parameter, shared with the UI so they cannot drift. */
+export const STRENGTH_LIMITS = {
+  headroom: { min: 1, max: 12, step: 0.1 },
+  shoulder: { min: 0.05, max: 0.9, step: 0.01 },
+  floor: { min: 1, max: 6, step: 0.05 },
+  specular: { min: 0, max: 3, step: 0.05 },
+};
+
+/** Normalise a possibly hand-set strength object into safe, complete values. */
+export function normaliseStrength(strength = {}) {
+  const headroom = clamp(strength.headroom, STRENGTH_LIMITS.headroom.min, STRENGTH_LIMITS.headroom.max, 3.5);
+  return {
+    headroom,
+    shoulder: clamp(strength.shoulder, STRENGTH_LIMITS.shoulder.min, STRENGTH_LIMITS.shoulder.max, 0.4),
+    // The floor can never exceed the headroom: it is the share of the boost handed to
+    // every pixel, and above the headroom there would be nothing left for the curve.
+    floor: Math.min(headroom, clamp(strength.floor, STRENGTH_LIMITS.floor.min, STRENGTH_LIMITS.floor.max, 1)),
+    specular: clamp(strength.specular, STRENGTH_LIMITS.specular.min, STRENGTH_LIMITS.specular.max, SPECULAR_GAIN),
+  };
+}
+
 /**
  * Region radius, as a fraction of the shorter image side, at which a blown region is
  * judged half-way between "light source" and "large bright surface".
@@ -98,10 +123,10 @@ export const HDR_STRENGTHS = {
   // headroom  — total boost delivered to the image's own highlights
   // shoulder  — where the lift starts, as a fraction of the highlight anchor
   // floor     — gain applied to every pixel, so midtones and greys glow too
-  subtle: { headroom: 2, shoulder: 0.55, floor: 1 },
-  balanced: { headroom: 3.5, shoulder: 0.4, floor: 1 },
-  bold: { headroom: 6, shoulder: 0.22, floor: 2 },
-  extreme: { headroom: 8, shoulder: 0.12, floor: 3 },
+  subtle: { headroom: 2, shoulder: 0.55, floor: 1, specular: 0.7 },
+  balanced: { headroom: 3.5, shoulder: 0.4, floor: 1, specular: 0.7 },
+  bold: { headroom: 6, shoulder: 0.22, floor: 2, specular: 0.7 },
+  extreme: { headroom: 8, shoulder: 0.12, floor: 3, specular: 0.9 },
 };
 
 /**
@@ -150,9 +175,11 @@ function findHighlightAnchor(rgba, total) {
  *
  * @param {Uint8Array} bytes - Encoded image file.
  * @param {string} mimeType - MIME type to hint the decoder with.
+ * @param {number} [maxDimension] - Longest side to decode to. Used for the live preview,
+ *   where a full-resolution re-encode on every slider move would be far too slow.
  * @returns {Promise<{width: number, height: number, rgba: Uint8ClampedArray}>}
  */
-export async function decodeSdrImage(bytes, mimeType) {
+export async function decodeSdrImage(bytes, mimeType, maxDimension = 0) {
   if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') {
     throw new Error('This browser cannot decode SDR images in a worker. Try a current version of Chrome, Edge, Firefox or Safari.');
   }
@@ -165,11 +192,17 @@ export async function decodeSdrImage(bytes, mimeType) {
     throw new Error('This file could not be decoded as an image. It may be corrupt, or in a format this browser does not support.');
   }
 
-  const { width, height } = bitmap;
-  if (!width || !height) {
+  const sourceWidth = bitmap.width;
+  const sourceHeight = bitmap.height;
+  if (!sourceWidth || !sourceHeight) {
     bitmap.close();
     throw new Error('The image decoded to zero pixels.');
   }
+
+  const longest = Math.max(sourceWidth, sourceHeight);
+  const scale = maxDimension > 0 && longest > maxDimension ? maxDimension / longest : 1;
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
 
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -178,7 +211,7 @@ export async function decodeSdrImage(bytes, mimeType) {
     throw new Error('This browser refused a 2D canvas inside a worker, so SDR images cannot be decoded.');
   }
 
-  context.drawImage(bitmap, 0, 0);
+  context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
   const rgba = context.getImageData(0, 0, width, height).data;
   return { width, height, rgba };
@@ -199,10 +232,10 @@ export async function decodeSdrImage(bytes, mimeType) {
 export function encodeSdrGainMap(source, options = {}) {
   const { width, height, rgba } = source;
   const total = width * height;
-  const preset = options.strength ?? HDR_STRENGTHS.balanced;
-  const maxBoost = Math.max(preset.headroom ?? 3.5, 1);
+  const preset = normaliseStrength(options.strength ?? HDR_STRENGTHS.balanced);
+  const maxBoost = preset.headroom;
   const report = options.onProgress ?? (() => {});
-  const ceiling = maxBoost * (1 + SPECULAR_GAIN);
+  const ceiling = maxBoost * (1 + preset.specular);
   // Stage 3 of the cascade, aimed at this image's own highlights rather than at display
   // white, so the headroom setting is actually delivered.
   const anchor = findHighlightAnchor(rgba, total);
@@ -249,7 +282,7 @@ export function encodeSdrGainMap(source, options = {}) {
       const label = labels ? labels[i] : 0;
       const radius = label ? radii[label] : 0;
       const specularity = specularRadius / (specularRadius + radius);
-      const peak = maxBoost * (1 + SPECULAR_GAIN * specularity);
+      const peak = maxBoost * (1 + preset.specular * specularity);
       const t = radius > 0 ? Math.min(1, dist[i] / radius) : 0;
       const boost = maxBoost + (peak - maxBoost) * t ** FALLOFF;
       hdr[0] = lin[0] * boost;

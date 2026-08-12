@@ -1,4 +1,6 @@
-import { HDR_STRENGTHS, SDR_MIME_TYPES } from './sdr-source.js';
+import { HDR_STRENGTHS, SDR_MIME_TYPES, normaliseStrength } from './sdr-source.js';
+import { createInverseToneMap } from './inverse-tonemap.js';
+import { sRGBToLinear } from './hdrify-core.js';
 
 const $ = (selector) => document.querySelector(selector);
 const fileInput = $('#file-input');
@@ -11,6 +13,21 @@ let selectedFile = null;
 let selectedSource = null;
 let worker = null;
 let resultUrl = null;
+
+let previewWorker = null;
+let previewUrl = null;
+let previewToken = 0;
+let previewTimer = null;
+// The anchor is a property of the image, so the curve can only be drawn truthfully once
+// a render has reported one back. Until then, assume highlights reach display white.
+let lastAnchor = 1;
+
+const SLIDERS = {
+  headroom: '#in-headroom',
+  floor: '#in-floor',
+  shoulder: '#in-shoulder',
+  specular: '#in-specular',
+};
 
 const formatBytes = (bytes) => {
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -73,6 +90,177 @@ async function readFileWithProgress(file, onProgress) {
   return buffer.buffer;
 }
 
+/** Current slider positions, clamped and completed by the encoder's own normaliser. */
+function readStrength() {
+  const raw = {};
+  for (const [key, selector] of Object.entries(SLIDERS)) raw[key] = Number($(selector).value);
+  return normaliseStrength(raw);
+}
+
+function writeStrength(strength) {
+  for (const [key, selector] of Object.entries(SLIDERS)) $(selector).value = String(strength[key]);
+  renderReadouts();
+}
+
+/** Keep the numeric badges beside each slider in step with its position. */
+function renderReadouts() {
+  const s = readStrength();
+  $('#val-headroom').textContent = `${s.headroom.toFixed(1)}×`;
+  $('#val-floor').textContent = `${s.floor.toFixed(2)}×`;
+  $('#val-shoulder').textContent = s.shoulder.toFixed(2);
+  $('#val-specular').textContent = s.specular.toFixed(2);
+}
+
+/**
+ * Draw boost against input brightness.
+ *
+ * The x axis is sRGB-encoded, not linear, so the curve is spaced the way the tones
+ * actually look rather than bunched into the top eighth of the plot. The y axis is log,
+ * because doubling is the unit that matters here and a linear axis would flatten
+ * everything below the peak into the baseline.
+ */
+function drawCurve() {
+  const canvas = $('#curve');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const pad = { l: 46, r: 12, t: 14, b: 26 };
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+
+  const strength = readStrength();
+  const ceiling = strength.headroom * (1 + strength.specular);
+  const toneMap = createInverseToneMap({
+    headroom: strength.headroom,
+    anchor: lastAnchor,
+    ceiling,
+    shoulderFraction: strength.shoulder,
+    floor: strength.floor,
+  });
+
+  const maxStops = Math.max(1, Math.log2(ceiling));
+  const yFor = (boost) => pad.t + plotH - (Math.log2(Math.max(1, boost)) / maxStops) * plotH;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Horizontal gridlines at whole stops, which is how the result is described elsewhere.
+  ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  for (let stop = 0; stop <= maxStops + 0.001; stop += 1) {
+    const y = pad.t + plotH - (stop / maxStops) * plotH;
+    ctx.strokeStyle = stop === 0 ? '#c9c6bb' : '#e4e1d6';
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(W - pad.r, y);
+    ctx.stroke();
+    ctx.fillStyle = '#8a8779';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${stop === 0 ? '1' : 2 ** stop}×`, pad.l - 8, y);
+  }
+
+  // A tone strip along the bottom so the axis reads as brightness, not as a number.
+  for (let px = 0; px < plotW; px += 1) {
+    const byte = Math.round((px / (plotW - 1)) * 255);
+    ctx.fillStyle = `rgb(${byte},${byte},${byte})`;
+    ctx.fillRect(pad.l + px, H - pad.b + 6, 1, 6);
+  }
+
+  ctx.strokeStyle = '#1d3b2f';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let px = 0; px < plotW; px += 1) {
+    const level = sRGBToLinear((px / (plotW - 1)));
+    const y = yFor(toneMap(level));
+    if (px === 0) ctx.moveTo(pad.l + px, y);
+    else ctx.lineTo(pad.l + px, y);
+  }
+  ctx.stroke();
+
+  // Mark where the lift begins, which is the slider most people reach for first.
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#c6f24a';
+  ctx.setLineDash([3, 3]);
+  const shoulderLevel = strength.shoulder * Math.min(1, Math.max(0.35, lastAnchor));
+  const shoulderX = pad.l + Math.round(linearToSrgbApprox(shoulderLevel) * (plotW - 1));
+  ctx.beginPath();
+  ctx.moveTo(shoulderX, pad.t);
+  ctx.lineTo(shoulderX, pad.t + plotH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#6f6c60';
+  ctx.textAlign = 'left';
+  ctx.fillText('lift starts', Math.min(shoulderX + 5, W - pad.r - 54), pad.t + 8);
+}
+
+/** Inverse of sRGBToLinear, needed only to place a marker on the encoded x axis. */
+function linearToSrgbApprox(v) {
+  const x = Math.min(1, Math.max(0, v));
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+}
+
+function setPreviewState(text) {
+  $('#preview-state').textContent = text;
+}
+
+/** Rebuild the preview, coalescing bursts of slider movement into one render. */
+function schedulePreview() {
+  if (!previewWorker) return;
+  clearTimeout(previewTimer);
+  $('#tuner').classList.add('is-rendering');
+  setPreviewState('rendering…');
+  previewTimer = setTimeout(() => {
+    previewToken += 1;
+    previewWorker.postMessage({ kind: 'render', token: previewToken, strength: readStrength() });
+  }, 180);
+}
+
+function startPreview(file, source) {
+  stopPreview();
+  if (source.kind !== 'sdr') return;
+  previewWorker = new Worker('./preview-worker.js', { type: 'module' });
+  previewWorker.onmessage = ({ data }) => {
+    if (data.type === 'source-ready') {
+      schedulePreview();
+      return;
+    }
+    if (data.type === 'preview') {
+      // A slower earlier render can land after a newer one; ignore it rather than
+      // letting the picture flick back to stale settings.
+      if (data.token !== previewToken) return;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(new Blob([data.buffer], { type: 'image/jpeg' }));
+      $('#preview-image').src = previewUrl;
+      lastAnchor = data.stats?.anchor ?? 1;
+      $('#tuner').classList.remove('is-rendering');
+      setPreviewState(`+${(data.metadata?.hdrCapacityMax ?? 0).toFixed(2)} EV`);
+      drawCurve();
+      return;
+    }
+    if (data.type === 'error') {
+      $('#tuner').classList.remove('is-rendering');
+      setPreviewState('preview unavailable');
+    }
+  };
+  previewWorker.onerror = () => {
+    $('#tuner').classList.remove('is-rendering');
+    setPreviewState('preview unavailable');
+  };
+  file.arrayBuffer().then((buffer) => {
+    previewWorker?.postMessage({ kind: 'source', buffer, mimeType: source.mimeType }, [buffer]);
+  });
+}
+
+function stopPreview() {
+  clearTimeout(previewTimer);
+  previewWorker?.terminate();
+  previewWorker = null;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  $('#preview-image').removeAttribute('src');
+  setPreviewState('');
+  $('#tuner').classList.remove('is-rendering');
+}
+
 function showError(message) {
   errorMessage.textContent = message;
   errorMessage.hidden = false;
@@ -89,6 +277,7 @@ function clearResult() {
 function reset() {
   worker?.terminate();
   worker = null;
+  stopPreview();
   selectedFile = null;
   selectedSource = null;
   fileInput.value = '';
@@ -123,6 +312,9 @@ function selectFile(file) {
   $('#file-size').textContent = `${source.label} · ${formatBytes(file.size)}`;
   $('#file-type').textContent = source.label;
   $('#synthetic-note').hidden = source.kind !== 'sdr';
+  lastAnchor = 1;
+  drawCurve();
+  startPreview(file, source);
 }
 
 async function convert() {
@@ -190,7 +382,7 @@ async function convert() {
         toneMapping: $('#tone-mapping').value,
         quality: Number($('#quality').value),
         exposure: Number($('#exposure').value),
-        strength: HDR_STRENGTHS[$('#hdr-strength').value] ?? HDR_STRENGTHS.balanced,
+        strength: readStrength(),
         maxContentBoost: null,
       },
     }, [buffer]);
@@ -200,6 +392,26 @@ async function convert() {
     showError(error?.message || String(error));
   }
 }
+
+for (const selector of Object.values(SLIDERS)) {
+  $(selector).addEventListener('input', () => {
+    $('#hdr-strength').value = 'custom';
+    renderReadouts();
+    drawCurve();
+    schedulePreview();
+  });
+}
+
+$('#hdr-strength').addEventListener('change', (event) => {
+  const preset = HDR_STRENGTHS[event.target.value];
+  if (!preset) return; // "Custom" just leaves the sliders where the user put them
+  writeStrength(normaliseStrength(preset));
+  drawCurve();
+  schedulePreview();
+});
+
+writeStrength(normaliseStrength(HDR_STRENGTHS.balanced));
+drawCurve();
 
 $('#choose-button').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => selectFile(fileInput.files?.[0]));

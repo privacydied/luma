@@ -56,12 +56,13 @@
 
           <div class="settings-row">
             <label data-source="sdr">
-              <span>HDR headroom</span>
+              <span>Starting point</span>
               <select id="hdr-strength">
                 <option value="balanced">Balanced · +1.8 EV</option>
                 <option value="subtle">Subtle · highlights only</option>
                 <option value="bold">Bold · +2.6 EV, midtones glow</option>
                 <option value="extreme">Extreme · +3 EV, everything glows</option>
+                <option value="custom">Custom</option>
               </select>
             </label>
             <label data-source="hdr">
@@ -89,6 +90,56 @@
                 <option value="0.5">−1 EV</option>
               </select>
             </label>
+          </div>
+
+          <div id="tuner" class="tuner">
+            <div class="tuner-controls">
+              <label class="slider">
+                <span class="slider-head">Headroom <em id="val-headroom">3.5×</em></span>
+                <input id="in-headroom" type="range" min="1" max="12" step="0.1" value="3.5">
+                <small>Boost given to the brightest content in the picture.</small>
+              </label>
+              <label class="slider">
+                <span class="slider-head">Glow floor <em id="val-floor">1.00×</em></span>
+                <input id="in-floor" type="range" min="1" max="6" step="0.05" value="1">
+                <small>Boost given to <strong>every</strong> pixel — raise this to make greys and midtones glow.</small>
+              </label>
+              <label class="slider">
+                <span class="slider-head">Lift starts at <em id="val-shoulder">0.40</em></span>
+                <input id="in-shoulder" type="range" min="0.05" max="0.9" step="0.01" value="0.4">
+                <small>Lower means more of the tonal range is lifted, not just the top.</small>
+              </label>
+              <label class="slider">
+                <span class="slider-head">Light sources <em id="val-specular">0.70</em></span>
+                <input id="in-specular" type="range" min="0" max="3" step="0.05" value="0.7">
+                <small>Extra push for small blown areas — lamps, speculars, the sun.</small>
+              </label>
+            </div>
+
+            <div class="tuner-readouts">
+              <figure class="curve-figure">
+                <figcaption>Boost by input brightness</figcaption>
+                <canvas id="curve" width="520" height="240" role="img"
+                        aria-label="Graph of the boost applied at each input brightness"></canvas>
+                <p class="curve-legend"><span>shadows</span><i></i><span>highlights</span></p>
+              </figure>
+
+              <figure class="preview-figure">
+                <figcaption>
+                  Live preview
+                  <span id="preview-state" class="preview-state"></span>
+                </figcaption>
+                <div class="preview-frame">
+                  <img id="preview-image" alt="Live preview of the converted image">
+                  <p id="preview-hint" class="preview-hint">Adjust a slider to see it update.</p>
+                </div>
+                <p class="preview-note">
+                  This is a real Ultra HDR file, so it glows here only if this browser and
+                  screen support gain maps. On an SDR display it correctly shows the
+                  unchanged base image.
+                </p>
+              </figure>
+            </div>
           </div>
 
           <button id="convert-button" class="convert-button" type="button">
