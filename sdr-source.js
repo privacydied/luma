@@ -47,7 +47,7 @@ const LUMA_B = 0.0722;
  * night reads far brighter than an overcast sky covering half the frame, and region
  * size is the cue that separates them.
  */
-const SPECULAR_GAIN = 1.5;
+const SPECULAR_GAIN = 0.7;
 
 /**
  * Region radius, as a fraction of the shorter image side, at which a blown region is
@@ -77,10 +77,46 @@ export const SDR_MIME_TYPES = {
 };
 
 /**
- * Headroom presets. The value is the boost applied to ordinary highlights; blown light
+ * Headroom presets. The value is the boost delivered to the image's own highlights —
+ * not to abstract display white, which real photographs do not contain. Blown light
  * sources may exceed it by up to SPECULAR_GAIN.
  */
-export const HDR_STRENGTHS = { subtle: 2, balanced: 4, bold: 6 };
+export const HDR_STRENGTHS = { subtle: 2, balanced: 3.5, bold: 5 };
+
+/**
+ * Percentile of linear luminance treated as "the highlights" of the image. High enough
+ * to ignore a handful of stray bright pixels, low enough that the boost lands on content
+ * that actually occupies visible area.
+ */
+const ANCHOR_PERCENTILE = 0.995;
+const ANCHOR_BINS = 1024;
+
+/**
+ * Find the luminance the headroom setting should be delivered against.
+ *
+ * Without this the curve peaks at display white, so a photo whose brightest pixel sits
+ * at 0.7 linear receives a small fraction of the requested boost and the output declares
+ * near-zero headroom — which is exactly how this shipped broken the first time.
+ */
+function findHighlightAnchor(rgba, total) {
+  const histogram = new Uint32Array(ANCHOR_BINS);
+  for (let i = 0; i < total; i += 1) {
+    const idx = i * 4;
+    const y = LUMA_R * SRGB_TO_LINEAR[rgba[idx]]
+      + LUMA_G * SRGB_TO_LINEAR[rgba[idx + 1]]
+      + LUMA_B * SRGB_TO_LINEAR[rgba[idx + 2]];
+    const bin = Math.min(ANCHOR_BINS - 1, (y * ANCHOR_BINS) | 0);
+    histogram[bin] += 1;
+  }
+
+  const cutoff = total * ANCHOR_PERCENTILE;
+  let seen = 0;
+  for (let bin = 0; bin < ANCHOR_BINS; bin += 1) {
+    seen += histogram[bin];
+    if (seen >= cutoff) return (bin + 1) / ANCHOR_BINS;
+  }
+  return 1;
+}
 
 /**
  * Decode an ordinary image file to raw sRGB bytes using the browser's own decoders,
@@ -140,8 +176,10 @@ export function encodeSdrGainMap(source, options = {}) {
   const maxBoost = Math.max(options.maxBoost ?? HDR_STRENGTHS.balanced, 1);
   const report = options.onProgress ?? (() => {});
   const ceiling = maxBoost * (1 + SPECULAR_GAIN);
-  // Stage 3 of the cascade. Built once: its coefficients depend only on the headroom.
-  const toneMap = createInverseToneMap(maxBoost);
+  // Stage 3 of the cascade, aimed at this image's own highlights rather than at display
+  // white, so the headroom setting is actually delivered.
+  const anchor = findHighlightAnchor(rgba, total);
+  const toneMap = createInverseToneMap(maxBoost, anchor, ceiling);
 
   report(0, 'Analysing clipped highlights');
   const { clipMask, fullMask, partialCount, fullCount } = analyseClipping(rgba, width, height);
@@ -272,7 +310,7 @@ export function encodeSdrGainMap(source, options = {}) {
     gainMap,
     width,
     height,
-    stats: { partialCount, fullCount, maxContentBoost },
+    stats: { partialCount, fullCount, maxContentBoost, anchor },
     metadata: {
       gamma: GAMMA,
       offsetSdr: OFFSET_SDR,

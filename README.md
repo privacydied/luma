@@ -69,8 +69,20 @@ falloff so light sources fall off from a hot core instead of reading as flat pla
 
 **Stage 3 is the analytic inverse of a Reinhard-family shoulder**, not a tuned ramp. It
 is the identity below the shoulder start, its slope at the join is exactly 1 (so there is
-no contour across a smooth sky), and it reaches the requested headroom exactly at display
-white — which is what makes the "+2 EV" on the control mean what it says.
+no contour across a smooth sky), and it reaches the requested headroom exactly at the
+image's **highlight anchor** — the 99.5th percentile of its linear luminance.
+
+Anchoring to the image rather than to display white is not a detail; getting it wrong is
+what made the first version useless. A curve that peaks at 1.0 only delivers its full
+boost to pure white, which no real photograph contains, so an ordinary frame received a
+sliver of the requested boost and the file declared `HDRCapacityMax` of **0.29 stops**.
+Viewers read that as "this is an SDR image" and rendered it flat — correctly. Anchored to
+the picture's own highlights, the same frame now declares **2.06 stops (4.16× peak gain)**.
+
+Above the anchor the Reinhard inverse has a pole, so it must not be extrapolated there —
+the brightest few per cent of pixels would shoot past it and pin to the ceiling in a hard
+step. The curve hands over to a bounded geometric ramp at the anchor instead. Verified
+monotonic, finite, and within the ceiling across every headroom × anchor combination.
 
 The result is a spec-conformant Ultra HDR file. The UI reports what share of the picture
 was reconstructed versus invented, both before and after conversion.
