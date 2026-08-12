@@ -94,7 +94,15 @@ export const SDR_MIME_TYPES = {
  * not to abstract display white, which real photographs do not contain. Blown light
  * sources may exceed it by up to SPECULAR_GAIN.
  */
-export const HDR_STRENGTHS = { subtle: 2, balanced: 3.5, bold: 5 };
+export const HDR_STRENGTHS = {
+  // headroom  — total boost delivered to the image's own highlights
+  // shoulder  — where the lift starts, as a fraction of the highlight anchor
+  // floor     — gain applied to every pixel, so midtones and greys glow too
+  subtle: { headroom: 2, shoulder: 0.55, floor: 1 },
+  balanced: { headroom: 3.5, shoulder: 0.4, floor: 1 },
+  bold: { headroom: 6, shoulder: 0.22, floor: 2 },
+  extreme: { headroom: 8, shoulder: 0.12, floor: 3 },
+};
 
 /**
  * Percentile of linear luminance treated as "the highlights" of the image. High enough
@@ -186,18 +194,25 @@ export async function decodeSdrImage(bytes, mimeType) {
  * both simpler and lossless for viewers that ignore the gain map.
  *
  * @param {{width: number, height: number, rgba: Uint8ClampedArray}} source
- * @param {{maxBoost?: number, onProgress?: (fraction: number, label: string) => void}} [options]
+ * @param {{strength?: object, onProgress?: (fraction: number, label: string) => void}} [options]
  */
 export function encodeSdrGainMap(source, options = {}) {
   const { width, height, rgba } = source;
   const total = width * height;
-  const maxBoost = Math.max(options.maxBoost ?? HDR_STRENGTHS.balanced, 1);
+  const preset = options.strength ?? HDR_STRENGTHS.balanced;
+  const maxBoost = Math.max(preset.headroom ?? 3.5, 1);
   const report = options.onProgress ?? (() => {});
   const ceiling = maxBoost * (1 + SPECULAR_GAIN);
   // Stage 3 of the cascade, aimed at this image's own highlights rather than at display
   // white, so the headroom setting is actually delivered.
   const anchor = findHighlightAnchor(rgba, total);
-  const toneMap = createInverseToneMap(maxBoost, anchor, ceiling);
+  const toneMap = createInverseToneMap({
+    headroom: maxBoost,
+    anchor,
+    ceiling,
+    shoulderFraction: preset.shoulder,
+    floor: preset.floor,
+  });
 
   report(0, 'Analysing clipped highlights');
   const { clipMask, fullMask, partialCount, fullCount } = analyseClipping(rgba, width, height);

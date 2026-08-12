@@ -63,11 +63,28 @@ export const MIN_ANCHOR = 0.35;
  * @param {number} ceiling - Hard cap on the returned multiplier.
  * @returns {(luminance: number) => number} Multiplier to apply to a pixel's linear RGB.
  */
-export function createInverseToneMap(headroom, anchor = 1, ceiling = Infinity) {
+export function createInverseToneMap(options = {}) {
+  const {
+    headroom = 2,
+    anchor = 1,
+    ceiling = Infinity,
+    shoulderFraction = SHOULDER_FRACTION,
+    // Gain applied to every pixel, including shadows and midtones. At 1 the curve only
+    // touches highlights; above 1 the whole picture is displayed above SDR white, which
+    // is what makes greys and midtones glow rather than just speculars.
+    //
+    // A floor is a *gain*, not a lift: black times anything is still black, so shadows
+    // keep their depth and the image reads as luminous instead of washed out.
+    floor = 1,
+  } = options;
+
   const a1 = Math.min(1, Math.max(MIN_ANCHOR, anchor));
-  const T = SHOULDER_FRACTION * a1;
+  const T = shoulderFraction * a1;
   const span = a1 - T;
-  const target = Math.max(headroom, 1 + 1e-6);
+  const total = Math.max(headroom, 1 + 1e-6);
+  // The floor carries part of the headroom, so the curve only has to supply the rest.
+  const base = Math.min(Math.max(floor, 1), total);
+  const target = Math.max(total / base, 1 + 1e-6);
 
   // Slope of 1 at the join, so the curve leaves the identity region smoothly.
   const k = span;
@@ -78,25 +95,27 @@ export function createInverseToneMap(headroom, anchor = 1, ceiling = Infinity) {
   // extrapolated there: the top few per cent of pixels would shoot past it and pin to
   // the ceiling in a hard step. Above the anchor the curve therefore hands over to a
   // bounded geometric ramp, which stays monotonic and continuous in value at the join.
-  const cap = Math.max(target, ceiling);
+  const cap = Math.max(total, ceiling);
+  const innerCap = cap / base;
   const upperSpan = 1 - a1;
-  const ratio = cap / target;
+  const ratio = innerCap / target;
 
-  return (luminance) => {
-    if (luminance <= T) return 1;
+  return (level) => {
+    // Everything gets at least the floor, which is what lifts midtones and greys.
+    if (level <= T) return base;
 
-    if (luminance >= a1) {
-      if (upperSpan <= 1e-6) return target;
-      const t = Math.min(1, (luminance - a1) / upperSpan);
-      return Math.min(cap, target * ratio ** t);
+    if (level >= a1) {
+      if (upperSpan <= 1e-6) return Math.min(cap, base * target);
+      const t = Math.min(1, (level - a1) / upperSpan);
+      return Math.min(cap, base * target * ratio ** t);
     }
 
-    const u = (luminance - T) / span;
+    const u = (level - T) / span;
     const denom = 1 - a * u;
-    if (denom <= 1e-6) return target; // unreachable for u < 1; kept as a guard
+    if (denom <= 1e-6) return Math.min(cap, base * target); // unreachable for u < 1
     const scene = T + (k * u) / denom;
-    // Applied as a single multiplier across R, G and B so that expanding the luminance
-    // does not drag hue or saturation with it.
-    return Math.min(cap, scene / luminance);
+    // Applied as a single multiplier across R, G and B so that expanding the level does
+    // not drag hue or saturation with it.
+    return Math.min(cap, (base * scene) / level);
   };
 }

@@ -190,7 +190,7 @@ async function convert() {
         toneMapping: $('#tone-mapping').value,
         quality: Number($('#quality').value),
         exposure: Number($('#exposure').value),
-        maxBoost: HDR_STRENGTHS[$('#hdr-strength').value] ?? HDR_STRENGTHS.balanced,
+        strength: HDR_STRENGTHS[$('#hdr-strength').value] ?? HDR_STRENGTHS.balanced,
         maxContentBoost: null,
       },
     }, [buffer]);

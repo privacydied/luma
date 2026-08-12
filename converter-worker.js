@@ -31,7 +31,7 @@ async function encodeSdrSource(bytes, data, report) {
   // Highlight analysis is the slow part on a large photo, so its internal progress is
   // mapped onto the 30-65% band rather than leaving the bar parked.
   const encoded = encodeSdrGainMap(source, {
-    maxBoost: data.options.maxBoost,
+    strength: data.options.strength,
     onProgress: (fraction, label) => report(Math.round(30 + fraction * 35), label),
   });
 
