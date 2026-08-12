@@ -59,15 +59,28 @@ export function analyseClipping(rgba, width, height) {
 }
 
 /**
- * Build a coarse pyramid of local scene colour, averaged over unclipped pixels only.
+ * Build a guide to local scene colour, averaged over unclipped pixels only.
  *
  * Reconstruction assumes chromaticity varies slowly across a neighbourhood, which is
- * what lets surviving channels stand in for a lost one. The pyramid supplies that
- * neighbourhood colour, and its coarser levels cover blown regions too large for any
- * nearby cell to have unclipped data.
+ * what lets surviving channels stand in for a lost one. This supplies that neighbourhood
+ * colour everywhere, including deep inside blown regions where no nearby cell has any
+ * unclipped data of its own.
+ *
+ * Built as a pull-push pyramid. The pull phase accumulates unclipped pixels into a 1/8
+ * resolution grid and reduces it 2x2 until a single cell remains; the push phase then
+ * walks back down, filling every empty cell by interpolating the level above it. The
+ * result is a fully populated fine grid that can be sampled bilinearly everywhere.
+ *
+ * The push phase is what makes it safe. An earlier version skipped it and had the
+ * sampler walk up the pyramid per pixel until it found a covered cell, which is a
+ * nearest-block lookup: piecewise constant, and worse, the level that first had coverage
+ * varied between neighbouring pixels. Inside a wide partially-clipped region — a sunset
+ * sky clipping red and green while blue survives — adjacent pixels resolved against
+ * disjoint coarse blocks and the recovered channel jumped by 2.6x across a one-pixel
+ * boundary, printing a hard seam down the middle of a uniform area.
  *
  * Working at 1/8 resolution keeps this cheap: a full-resolution guide for a 12 MP photo
- * would cost hundreds of megabytes, and buys nothing, because the quantity being
+ * would cost hundreds of megabytes and buys nothing, because the quantity being
  * estimated is smooth by assumption.
  *
  * @returns {(x: number, y: number, out: Float32Array) => boolean} Sampler writing linear
@@ -79,6 +92,7 @@ export function buildChromaGuide(rgba, clipMask, width, height, toLinear) {
   let lh = Math.max(1, Math.ceil(height / GUIDE_CELL));
   levels.push({ w: lw, h: lh, r: new Float32Array(lw * lh), g: new Float32Array(lw * lh), b: new Float32Array(lw * lh), n: new Float32Array(lw * lh) });
 
+  // Pull: accumulate every unclipped pixel into its cell.
   const base = levels[0];
   for (let y = 0; y < height; y += 1) {
     const cy = (y / GUIDE_CELL) | 0;
@@ -94,8 +108,8 @@ export function buildChromaGuide(rgba, clipMask, width, height, toLinear) {
     }
   }
 
-  // Coarser levels by 2x2 weighted reduction, so a lookup can always fall back to a
-  // wider neighbourhood when the fine cell sits inside a large blown area.
+  // Pull: reduce 2x2 until one cell remains, so even a frame-filling blown region has an
+  // ancestor that saw real data.
   while (lw > 1 || lh > 1) {
     const prev = levels[levels.length - 1];
     const nw = Math.max(1, Math.ceil(lw / 2));
@@ -121,11 +135,19 @@ export function buildChromaGuide(rgba, clipMask, width, height, toLinear) {
   const root = levels[levels.length - 1];
   if (root.n[0] === 0) return () => false; // every pixel clipped: nothing to learn from
 
-  return (x, y, out) => {
-    // Bilinear across the finest grid, weighted by how much real data each cell holds,
-    // so the guide does not show 8-pixel blocking where cells differ in coverage.
-    const fx = x / GUIDE_CELL - 0.5;
-    const fy = y / GUIDE_CELL - 0.5;
+  // Convert accumulated sums to means so interpolation is over colours, not totals.
+  for (const level of levels) {
+    for (let j = 0; j < level.n.length; j += 1) {
+      if (level.n[j] === 0) continue;
+      level.r[j] /= level.n[j];
+      level.g[j] /= level.n[j];
+      level.b[j] /= level.n[j];
+      level.n[j] = 1;
+    }
+  }
+
+  /** Bilinear sample of a fully populated level, clamped at its edges. */
+  const sampleLevel = (level, fx, fy, out) => {
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);
     const tx = fx - x0;
@@ -133,48 +155,47 @@ export function buildChromaGuide(rgba, clipMask, width, height, toLinear) {
     let r = 0;
     let g = 0;
     let b = 0;
-    let wsum = 0;
     for (let dy = 0; dy <= 1; dy += 1) {
-      const gy = y0 + dy;
-      if (gy < 0 || gy >= base.h) continue;
+      const gy = Math.min(level.h - 1, Math.max(0, y0 + dy));
       const wy = dy ? ty : 1 - ty;
+      if (wy <= 0) continue;
       for (let dx = 0; dx <= 1; dx += 1) {
-        const gx = x0 + dx;
-        if (gx < 0 || gx >= base.w) continue;
-        const j = gy * base.w + gx;
-        if (base.n[j] === 0) continue;
+        const gx = Math.min(level.w - 1, Math.max(0, x0 + dx));
         const w = (dx ? tx : 1 - tx) * wy;
         if (w <= 0) continue;
-        const inv = w / base.n[j];
-        r += base.r[j] * inv;
-        g += base.g[j] * inv;
-        b += base.b[j] * inv;
-        wsum += w;
+        const j = gy * level.w + gx;
+        r += level.r[j] * w;
+        g += level.g[j] * w;
+        b += level.b[j] * w;
       }
     }
-    if (wsum > 0) {
-      out[0] = r / wsum;
-      out[1] = g / wsum;
-      out[2] = b / wsum;
-      return true;
-    }
+    out[0] = r;
+    out[1] = g;
+    out[2] = b;
+  };
 
-    // Inside a large blown region: widen the search until a level has coverage.
-    let cx = (x / GUIDE_CELL) | 0;
-    let cy = (y / GUIDE_CELL) | 0;
-    for (let k = 1; k < levels.length; k += 1) {
-      const level = levels[k];
-      cx >>= 1;
-      cy >>= 1;
-      const j = Math.min(level.h - 1, cy) * level.w + Math.min(level.w - 1, cx);
-      if (level.n[j] > 0) {
-        out[0] = level.r[j] / level.n[j];
-        out[1] = level.g[j] / level.n[j];
-        out[2] = level.b[j] / level.n[j];
-        return true;
+  // Push: fill every hole from the level above, so the fine grid ends up complete and
+  // continuous. Cells that hold real data keep it; only holes are interpolated.
+  const scratch = new Float32Array(3);
+  for (let k = levels.length - 2; k >= 0; k -= 1) {
+    const level = levels[k];
+    const coarse = levels[k + 1];
+    for (let y = 0; y < level.h; y += 1) {
+      for (let x = 0; x < level.w; x += 1) {
+        const j = y * level.w + x;
+        if (level.n[j] !== 0) continue;
+        sampleLevel(coarse, (x + 0.5) / 2 - 0.5, (y + 0.5) / 2 - 0.5, scratch);
+        level.r[j] = scratch[0];
+        level.g[j] = scratch[1];
+        level.b[j] = scratch[2];
+        level.n[j] = 1;
       }
     }
-    return false;
+  }
+
+  return (x, y, out) => {
+    sampleLevel(base, x / GUIDE_CELL - 0.5, y / GUIDE_CELL - 0.5, out);
+    return true;
   };
 }
 

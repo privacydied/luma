@@ -37,10 +37,23 @@ const OFFSET_SDR = [1 / 64, 1 / 64, 1 / 64];
 const OFFSET_HDR = [1 / 64, 1 / 64, 1 / 64];
 const GAMMA = [1, 1, 1];
 
-/** Rec.709 luminance weights, applied to linear light (not to sRGB-encoded values). */
-const LUMA_R = 0.2126;
-const LUMA_G = 0.7152;
-const LUMA_B = 0.0722;
+/**
+ * How bright a pixel counts as, for the purpose of deciding whether it is a highlight.
+ *
+ * This deliberately uses the peak channel rather than Rec.709 luminance. Luminance
+ * weights green at 0.72 and blue at 0.07, so a fully saturated blue scores 0.07 and a
+ * saturated red 0.21 — both below any sensible shoulder. Gating the lift on luminance
+ * therefore leaves every vivid colour completely untouched and lifts only near-neutral
+ * pixels, so the picture ends up with glowing whites and flat colours. That was a real
+ * bug, reported from a phone: "it seems to only make the colour white glow".
+ *
+ * The peak channel is also the physically apt measure here. Clipping happens per
+ * channel, and a gain map encodes headroom, so what matters is whether any channel is
+ * near the top of the range — not how much the eye weights it. The boost derived from
+ * this is still applied uniformly across R, G and B, so hue and saturation are
+ * preserved exactly.
+ */
+const highlightLevel = (r, g, b) => (r > g ? (r > b ? r : b) : (g > b ? g : b));
 
 /**
  * How much brighter than the base headroom a small blown region may go. A lamp at
@@ -92,20 +105,25 @@ const ANCHOR_PERCENTILE = 0.995;
 const ANCHOR_BINS = 1024;
 
 /**
- * Find the luminance the headroom setting should be delivered against.
+ * Find the level the headroom setting should be delivered against.
  *
  * Without this the curve peaks at display white, so a photo whose brightest pixel sits
- * at 0.7 linear receives a small fraction of the requested boost and the output declares
+ * at 0.7 receives a small fraction of the requested boost and the output declares
  * near-zero headroom — which is exactly how this shipped broken the first time.
+ *
+ * Measured on the same peak-channel scale the curve is driven by, so a picture whose
+ * highlights are saturated colour rather than white still anchors where its brights are.
  */
 function findHighlightAnchor(rgba, total) {
   const histogram = new Uint32Array(ANCHOR_BINS);
   for (let i = 0; i < total; i += 1) {
     const idx = i * 4;
-    const y = LUMA_R * SRGB_TO_LINEAR[rgba[idx]]
-      + LUMA_G * SRGB_TO_LINEAR[rgba[idx + 1]]
-      + LUMA_B * SRGB_TO_LINEAR[rgba[idx + 2]];
-    const bin = Math.min(ANCHOR_BINS - 1, (y * ANCHOR_BINS) | 0);
+    const level = highlightLevel(
+      SRGB_TO_LINEAR[rgba[idx]],
+      SRGB_TO_LINEAR[rgba[idx + 1]],
+      SRGB_TO_LINEAR[rgba[idx + 2]],
+    );
+    const bin = Math.min(ANCHOR_BINS - 1, (level * ANCHOR_BINS) | 0);
     histogram[bin] += 1;
   }
 
@@ -245,7 +263,7 @@ export function encodeSdrGainMap(source, options = {}) {
         }
         // Reconstruction happens in the display domain, so the inverse tone map still
         // applies on top — a reconstructed highlight was shoulder-compressed too.
-        const boost = toneMap(LUMA_R * hdr[0] + LUMA_G * hdr[1] + LUMA_B * hdr[2]);
+        const boost = toneMap(highlightLevel(hdr[0], hdr[1], hdr[2]));
         hdr[0] = Math.min(ceiling, hdr[0] * boost);
         hdr[1] = Math.min(ceiling, hdr[1] * boost);
         hdr[2] = Math.min(ceiling, hdr[2] * boost);
@@ -254,7 +272,7 @@ export function encodeSdrGainMap(source, options = {}) {
     }
 
     // Intact pixel: nothing was truncated, so only the shoulder needs undoing.
-    const boost = toneMap(LUMA_R * lin[0] + LUMA_G * lin[1] + LUMA_B * lin[2]);
+    const boost = toneMap(highlightLevel(lin[0], lin[1], lin[2]));
     hdr[0] = lin[0] * boost;
     hdr[1] = lin[1] * boost;
     hdr[2] = lin[2] * boost;
