@@ -147,6 +147,9 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .truth-note { border-left: 4px solid var(--acid); background: var(--raised); padding: 24px 27px; display: grid; grid-template-columns: 220px 1fr; align-items: baseline; gap: 30px; }
 .truth-note p { margin: 0; }
 footer { margin-top: 90px; height: 90px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11px; letter-spacing: .05em; }
+/* The face is already extended, so the footer's positive tracking is dropped rather
+   than compounded on top of it. */
+footer span { font-family: var(--display); font-weight: 900; letter-spacing: 0; }
 
 @media (max-width: 800px) {
   .site-header, main, footer { width: min(100% - 28px, 1180px); }
