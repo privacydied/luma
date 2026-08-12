@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f4f1ea">
+    <meta name="description" content="Private, browser-based HDR and EXR to Ultra HDR JPEG converter with ISO 21496-1 metadata.">
+    <title>Luma — Ultra HDR converter</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="Luma home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Luma</span>
+      </a>
+      <div class="standards"><span></span> ISO 21496-1 ready</div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <p class="eyebrow">ULTRA HDR, WITHOUT THE TOOLCHAIN</p>
+        <h1>More light.<br><em>Same JPEG.</em></h1>
+        <p class="lede">Turn a Radiance HDR or OpenEXR image into a backward-compatible Ultra HDR JPEG. No upload, no install, no compile.</p>
+      </section>
+
+      <section class="converter" aria-labelledby="converter-title">
+        <div class="step-line"><span>01</span><i></i><span>02</span><i></i><span>03</span></div>
+        <div id="drop-zone" class="drop-zone">
+          <input id="file-input" type="file" accept=".hdr,.exr,image/vnd.radiance" hidden>
+          <div class="drop-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><path d="M24 34V10m0 0-9 9m9-9 9 9M9 35v4h30v-4"/></svg>
+          </div>
+          <p class="drop-kicker">DROP YOUR HDR IMAGE</p>
+          <h2 id="converter-title">One file in. One brighter JPEG out.</h2>
+          <p class="drop-copy">Radiance <strong>.HDR</strong> or OpenEXR <strong>.EXR</strong> · processed locally</p>
+          <button id="choose-button" class="primary-button" type="button">Choose image</button>
+        </div>
+
+        <div id="workspace" class="workspace" hidden>
+          <div class="file-card">
+            <div class="file-symbol" id="file-type">HDR</div>
+            <div class="file-details">
+              <strong id="file-name"></strong>
+              <span id="file-size"></span>
+            </div>
+            <button id="remove-button" class="icon-button" type="button" aria-label="Remove image">×</button>
+          </div>
+
+          <div class="settings-row">
+            <label>
+              <span>Tone map</span>
+              <select id="tone-mapping">
+                <option value="aces">ACES · cinematic</option>
+                <option value="reinhard">Reinhard · natural</option>
+              </select>
+            </label>
+            <label>
+              <span>JPEG quality</span>
+              <select id="quality">
+                <option value="92">92 · high</option>
+                <option value="96">96 · maximum</option>
+                <option value="86">86 · compact</option>
+              </select>
+            </label>
+            <label>
+              <span>Exposure</span>
+              <select id="exposure">
+                <option value="1">0 EV</option>
+                <option value="1.41421356">+½ EV</option>
+                <option value="0.70710678">−½ EV</option>
+                <option value="2">+1 EV</option>
+                <option value="0.5">−1 EV</option>
+              </select>
+            </label>
+          </div>
+
+          <button id="convert-button" class="convert-button" type="button">
+            <span>Convert to Ultra HDR</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-5-5 5 5-5 5"/></svg>
+          </button>
+        </div>
+
+        <div id="progress-panel" class="progress-panel" hidden aria-live="polite">
+          <div class="progress-heading"><span id="progress-label">Preparing</span><strong id="progress-value">0%</strong></div>
+          <div class="progress-track"><i id="progress-bar"></i></div>
+          <p>Keep this tab open. Large EXR files can take a little while.</p>
+        </div>
+
+        <div id="result-panel" class="result-panel" hidden>
+          <div class="preview-wrap">
+            <img id="result-preview" alt="Converted Ultra HDR preview">
+            <span>SDR preview · HDR displays may render brighter</span>
+          </div>
+          <div class="result-copy">
+            <p class="success-kicker"><i></i> CONVERSION COMPLETE</p>
+            <h2>Your light, preserved.</h2>
+            <p id="result-meta"></p>
+            <div class="check-list">
+              <span>✓ Ultra HDR XMP</span>
+              <span>✓ ISO 21496-1 APP2</span>
+              <span>✓ Legacy JPEG fallback</span>
+            </div>
+            <a id="download-button" class="primary-button download-button" download>Download JPEG</a>
+            <button id="again-button" class="text-button" type="button">Convert another image</button>
+          </div>
+        </div>
+
+        <p id="error-message" class="error-message" hidden role="alert"></p>
+      </section>
+
+      <section class="why">
+        <div>
+          <p class="eyebrow">WHAT COMES OUT</p>
+          <h2>Two renditions.<br>One familiar file.</h2>
+        </div>
+        <div class="feature-grid">
+          <article><span>01</span><h3>HDR where supported</h3><p>A gain map restores highlights and luminance on compatible displays.</p></article>
+          <article><span>02</span><h3>JPEG everywhere else</h3><p>The tone-mapped SDR base opens normally in legacy apps and browsers.</p></article>
+          <article><span>03</span><h3>Private by design</h3><p>Pixels never leave the browser. The server only delivers the app.</p></article>
+        </div>
+      </section>
+
+      <aside class="truth-note">
+        <strong>Why not PNG or ordinary JPEG?</strong>
+        <p>They contain only an SDR rendition, so they cannot recover real highlight data. Start with a scene-linear HDR or EXR source for an authentic Ultra HDR result.</p>
+      </aside>
+    </main>
+
+    <footer><span>Luma / browser edition</span><span>Pure JavaScript · no native build</span></footer>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
