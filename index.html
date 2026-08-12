@@ -27,13 +27,13 @@
       <section class="converter" aria-labelledby="converter-title">
         <div class="step-line"><span>01</span><i></i><span>02</span><i></i><span>03</span></div>
         <div id="drop-zone" class="drop-zone">
-          <input id="file-input" type="file" accept=".hdr,.exr,image/vnd.radiance" hidden>
+          <input id="file-input" type="file" accept=".hdr,.exr,.png,.jpg,.jpeg,.webp,image/vnd.radiance,image/png,image/jpeg,image/webp" hidden>
           <div class="drop-icon" aria-hidden="true">
             <svg viewBox="0 0 48 48"><path d="M24 34V10m0 0-9 9m9-9 9 9M9 35v4h30v-4"/></svg>
           </div>
-          <p class="drop-kicker">DROP YOUR HDR IMAGE</p>
+          <p class="drop-kicker">DROP AN IMAGE</p>
           <h2 id="converter-title">One file in. One brighter JPEG out.</h2>
-          <p class="drop-copy">Radiance <strong>.HDR</strong> or OpenEXR <strong>.EXR</strong> · processed locally</p>
+          <p class="drop-copy"><strong>.PNG</strong> <strong>.JPG</strong> <strong>.WEBP</strong> · or <strong>.HDR</strong> / <strong>.EXR</strong> · processed locally</p>
           <button id="choose-button" class="primary-button" type="button">Choose image</button>
         </div>
 
@@ -47,8 +47,22 @@
             <button id="remove-button" class="icon-button" type="button" aria-label="Remove image">×</button>
           </div>
 
+          <p id="synthetic-note" class="synthetic-note" hidden>
+            <strong>Heads up:</strong> an ordinary image has no real highlight data left — its bright
+            areas were already clipped. Luma will <em>invent</em> plausible headroom so the picture
+            gains punch on an HDR screen. It cannot recover detail from a blown-out sky.
+          </p>
+
           <div class="settings-row">
-            <label>
+            <label data-source="sdr">
+              <span>HDR headroom</span>
+              <select id="hdr-strength">
+                <option value="balanced">Balanced · +2 EV</option>
+                <option value="subtle">Subtle · +1 EV</option>
+                <option value="bold">Bold · +2.6 EV</option>
+              </select>
+            </label>
+            <label data-source="hdr">
               <span>Tone map</span>
               <select id="tone-mapping">
                 <option value="aces">ACES · cinematic</option>
@@ -63,7 +77,7 @@
                 <option value="86">86 · compact</option>
               </select>
             </label>
-            <label>
+            <label data-source="hdr">
               <span>Exposure</span>
               <select id="exposure">
                 <option value="1">0 EV</option>
@@ -101,6 +115,9 @@
               <span>✓ ISO 21496-1 APP2</span>
               <span>✓ Legacy JPEG fallback</span>
             </div>
+            <p id="result-caveat" class="result-caveat" hidden>
+              Highlights in this file were synthesised from an SDR source, not recovered.
+            </p>
             <a id="download-button" class="primary-button download-button" download>Download JPEG</a>
             <button id="again-button" class="text-button" type="button">Convert another image</button>
           </div>
@@ -122,8 +139,8 @@
       </section>
 
       <aside class="truth-note">
-        <strong>Why not PNG or ordinary JPEG?</strong>
-        <p>They contain only an SDR rendition, so they cannot recover real highlight data. Start with a scene-linear HDR or EXR source for an authentic Ultra HDR result.</p>
+        <strong>PNG and JPEG work — with one honest caveat.</strong>
+        <p>An ordinary image stores a single SDR rendition whose highlights were clipped when it was saved. Luma expands them into a gain map so the picture gains real headroom on an HDR display, but that headroom is <em>synthesised</em>: a blown-out sky gets brighter, it does not get its clouds back. Start from a scene-linear <strong>.hdr</strong> or <strong>.exr</strong> when you want highlights that were genuinely captured.</p>
       </aside>
     </main>
 

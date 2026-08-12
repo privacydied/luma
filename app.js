@@ -1,3 +1,5 @@
+import { HDR_STRENGTHS, SDR_MIME_TYPES } from './sdr-source.js';
+
 const $ = (selector) => document.querySelector(selector);
 const fileInput = $('#file-input');
 const dropZone = $('#drop-zone');
@@ -6,6 +8,7 @@ const progressPanel = $('#progress-panel');
 const resultPanel = $('#result-panel');
 const errorMessage = $('#error-message');
 let selectedFile = null;
+let selectedSource = null;
 let worker = null;
 let resultUrl = null;
 
@@ -17,9 +20,20 @@ const formatBytes = (bytes) => {
   return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
 };
 
-function getFormat(file) {
-  const extension = file.name.split('.').pop()?.toLowerCase();
-  return extension === 'exr' ? 'exr' : extension === 'hdr' ? 'hdr' : null;
+/**
+ * Classify a dropped file. `kind` drives the whole pipeline: 'hdr' sources carry real
+ * scene-linear highlights, 'sdr' sources do not and get a synthesised gain map.
+ */
+function getSource(file) {
+  const extension = file?.name.split('.').pop()?.toLowerCase();
+  if (!extension) return null;
+  if (extension === 'hdr') return { kind: 'hdr', format: 'hdr', label: 'HDR' };
+  if (extension === 'exr') return { kind: 'hdr', format: 'exr', label: 'EXR' };
+  const mimeType = SDR_MIME_TYPES[extension];
+  if (mimeType) {
+    return { kind: 'sdr', format: 'sdr', label: extension.toUpperCase(), mimeType: file.type || mimeType };
+  }
+  return null;
 }
 
 function showError(message) {
@@ -39,6 +53,7 @@ function reset() {
   worker?.terminate();
   worker = null;
   selectedFile = null;
+  selectedSource = null;
   fileInput.value = '';
   clearResult();
   errorMessage.hidden = true;
@@ -48,9 +63,9 @@ function reset() {
 }
 
 function selectFile(file) {
-  const format = file && getFormat(file);
-  if (!format) {
-    showError('Choose a Radiance .hdr or OpenEXR .exr image. SDR files do not contain the extra light needed for real Ultra HDR.');
+  const source = file && getSource(file);
+  if (!source) {
+    showError('Choose a PNG, JPEG or WebP image, or a Radiance .hdr / OpenEXR .exr file.');
     return;
   }
   if (file.size > 350 * 1024 * 1024) {
@@ -58,17 +73,23 @@ function selectFile(file) {
     return;
   }
   selectedFile = file;
+  selectedSource = source;
   clearResult();
   errorMessage.hidden = true;
   dropZone.hidden = true;
   workspace.hidden = false;
+
+  // Controls are per-source: tone mapping and exposure only mean something when there
+  // is real scene-linear data to map down, headroom only when we are inventing it.
+  workspace.dataset.source = source.kind;
   $('#file-name').textContent = file.name;
-  $('#file-size').textContent = `${format.toUpperCase()} · ${formatBytes(file.size)}`;
-  $('#file-type').textContent = format.toUpperCase();
+  $('#file-size').textContent = `${source.label} · ${formatBytes(file.size)}`;
+  $('#file-type').textContent = source.label;
+  $('#synthetic-note').hidden = source.kind !== 'sdr';
 }
 
 async function convert() {
-  if (!selectedFile || worker) return;
+  if (!selectedFile || !selectedSource || worker) return;
   errorMessage.hidden = true;
   workspace.hidden = true;
   progressPanel.hidden = false;
@@ -88,8 +109,11 @@ async function convert() {
         const blob = new Blob([data.buffer], { type: 'image/jpeg' });
         resultUrl = URL.createObjectURL(blob);
         const baseName = selectedFile.name.replace(/\.[^.]+$/, '');
+        const headroom = data.metadata?.hdrCapacityMax ?? 0;
         $('#result-preview').src = resultUrl;
-        $('#result-meta').textContent = `${data.width} × ${data.height} · ${formatBytes(blob.size)} · ISO + XMP`;
+        $('#result-meta').textContent =
+          `${data.width} × ${data.height} · ${formatBytes(blob.size)} · +${headroom.toFixed(2)} EV headroom · ISO + XMP`;
+        $('#result-caveat').hidden = !data.synthesised;
         $('#download-button').href = resultUrl;
         $('#download-button').download = `${baseName}-ultra-hdr.jpg`;
         progressPanel.hidden = true;
@@ -109,11 +133,13 @@ async function convert() {
     };
     worker.postMessage({
       buffer,
-      format: getFormat(selectedFile),
+      format: selectedSource.format,
+      mimeType: selectedSource.mimeType,
       options: {
         toneMapping: $('#tone-mapping').value,
         quality: Number($('#quality').value),
         exposure: Number($('#exposure').value),
+        maxBoost: HDR_STRENGTHS[$('#hdr-strength').value] ?? HDR_STRENGTHS.balanced,
         maxContentBoost: null,
       },
     }, [buffer]);

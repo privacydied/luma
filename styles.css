@@ -54,10 +54,18 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .file-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-details span { font-size: 12px; color: var(--muted); }
 .icon-button { margin-left: auto; width: 36px; height: 36px; border: 0; background: transparent; font-size: 27px; font-weight: 300; color: var(--muted); cursor: pointer; }
-.settings-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 28px 0; }
+.settings-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin: 28px 0; }
 .settings-row label { display: flex; flex-direction: column; gap: 9px; }
 .settings-row label > span { font-size: 11px; letter-spacing: .08em; font-weight: 600; text-transform: uppercase; }
 .settings-row select { min-width: 0; height: 48px; border: 1px solid var(--line); background: white; padding: 0 13px; color: var(--ink); }
+
+/* Tone map and exposure apply only to scene-linear sources; headroom only to SDR ones. */
+.workspace[data-source="sdr"] .settings-row label[data-source="hdr"],
+.workspace[data-source="hdr"] .settings-row label[data-source="sdr"] { display: none; }
+
+.synthetic-note { margin: 22px 0 0; padding: 15px 18px; font-size: 12.5px; line-height: 1.6; color: var(--muted); background: #efeee6; border-left: 3px solid var(--acid); }
+.synthetic-note strong { color: var(--ink); }
+.result-caveat { margin: -8px 0 18px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .convert-button { width: 100%; min-height: 59px; gap: 12px; }
 .convert-button svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 

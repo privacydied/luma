@@ -11,18 +11,44 @@ No native build, package install, upload API, or server-side image processing is
 
 ## Run
 
+The site is fully static, so any file server works. For local development:
+
 ```bash
 python3 server.py
 ```
 
 The default address is `http://0.0.0.0:4173`. Override it with `CREHSHI_PORT`.
 
+`server.py` is a development convenience only — it is not needed to deploy. The site is
+published from this repository to GitHub Pages at
+<https://privacydied.github.io/luma/>.
+
 ## Supported input
+
+**Scene-linear sources — real highlights**
 
 - Radiance RGBE (`.hdr`)
 - OpenEXR (`.exr`; supported compression/channel layouts depend on hdrify)
 
-Ordinary JPEG and PNG files are intentionally not accepted: they contain only SDR pixels and cannot provide authentic HDR highlight information.
+These carry genuine above-white luminance. The SDR base is produced by tone mapping
+(ACES or Reinhard) and the gain map records the measured HDR/SDR ratio.
+
+**SDR sources — synthesised highlights**
+
+- PNG, JPEG, WebP, GIF, BMP (decoded with the browser's own image decoders)
+
+An 8-bit image has no highlight data left: everything above diffuse white was clipped
+when the file was written. For these, `sdr-source.js` applies inverse tone mapping — a
+knee-and-ramp curve that lifts bright regions into headroom while leaving midtones and
+shadows untouched, using one multiplier per pixel so hue and saturation do not drift.
+
+The result is a spec-conformant Ultra HDR file whose gain map is **plausible, not
+measured**. A blown-out sky becomes brighter; it does not regain its clouds. The UI says
+so before and after conversion.
+
+Unlike the scene-linear path, the SDR base rendition is the source image copied through
+byte for byte — no tone mapper round trip — so viewers that ignore the gain map show
+exactly the image that was uploaded.
 
 ## Vendored code
 

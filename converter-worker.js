@@ -1,29 +1,58 @@
 import { encodeGainMap, readExr, readHdr, writeJpegGainMap } from './hdrify-core.js';
 import { addIso21496, inspectUltraHdr } from './iso21496.js';
+import { decodeSdrImage, encodeSdrGainMap } from './sdr-source.js';
+
+/**
+ * Build the SDR base + gain map pair for a scene-linear source (.hdr / .exr), where
+ * the highlight data is real and only needs tone mapping down to an SDR base.
+ */
+function encodeHdrSource(bytes, data, report) {
+  report(10, 'Decoding HDR pixels');
+  const image = data.format === 'exr' ? readExr(bytes) : readHdr(bytes);
+
+  report(34, 'Tone mapping SDR base');
+  const encoded = encodeGainMap(image, {
+    toneMapping: data.options.toneMapping,
+    exposure: data.options.exposure,
+    maxContentBoost: data.options.maxContentBoost || undefined,
+  });
+
+  return { encoded, width: image.width, height: image.height };
+}
+
+/**
+ * Build the pair for an ordinary 8-bit source (.png / .jpg / .webp), where there is no
+ * real highlight data and the gain map is synthesised. See sdr-source.js.
+ */
+async function encodeSdrSource(bytes, data, report) {
+  report(10, 'Decoding image');
+  const source = await decodeSdrImage(bytes, data.mimeType);
+
+  report(34, 'Synthesising highlight headroom');
+  const encoded = encodeSdrGainMap(source, { maxBoost: data.options.maxBoost });
+
+  return { encoded, width: source.width, height: source.height };
+}
 
 self.onmessage = async ({ data }) => {
   try {
-    self.postMessage({ type: 'progress', value: 10, label: 'Decoding HDR pixels' });
-    await Promise.resolve();
+    const report = (value, label) => self.postMessage({ type: 'progress', value, label });
     const bytes = new Uint8Array(data.buffer);
-    const image = data.format === 'exr' ? readExr(bytes) : readHdr(bytes);
+    const isSdr = data.format === 'sdr';
 
-    self.postMessage({ type: 'progress', value: 34, label: 'Tone mapping SDR base' });
     await Promise.resolve();
-    const encoded = encodeGainMap(image, {
-      toneMapping: data.options.toneMapping,
-      exposure: data.options.exposure,
-      maxContentBoost: data.options.maxContentBoost || undefined,
-    });
+    const { encoded, width, height } = isSdr
+      ? await encodeSdrSource(bytes, data, report)
+      : encodeHdrSource(bytes, data, report);
 
-    self.postMessage({ type: 'progress', value: 68, label: 'Compressing JPEG layers' });
+    report(68, 'Compressing JPEG layers');
     await Promise.resolve();
     const legacy = writeJpegGainMap(encoded, {
       quality: data.options.quality,
       format: 'ultrahdr',
     });
 
-    self.postMessage({ type: 'progress', value: 88, label: 'Writing ISO 21496-1 metadata' });
+    report(88, 'Writing ISO 21496-1 metadata');
     const output = addIso21496(legacy, encoded.metadata);
     const inspection = inspectUltraHdr(output);
     if (!inspection.hasIso21496 || !inspection.hasGainMapXmp || !inspection.hasMpf) {
@@ -33,8 +62,9 @@ self.onmessage = async ({ data }) => {
     self.postMessage({
       type: 'done',
       buffer: output.buffer,
-      width: image.width,
-      height: image.height,
+      width,
+      height,
+      synthesised: isSdr,
       inspection,
       metadata: encoded.metadata,
     }, [output.buffer]);
